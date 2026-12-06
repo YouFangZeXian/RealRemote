@@ -1,0 +1,19 @@
+// Signing and identity for RealRemote (iOS / iPadOS).
+// To sign with your own Apple team and enable iCloud CloudKit signaling on device, create Config/Local.xcconfig
+// next to this file (gitignored), for example:
+//
+//   DEVELOPMENT_TEAM = ABCDE12345
+//   REALREMOTE_BUNDLE_ID_PREFIX = com.yourname
+//   CODE_SIGN_ENTITLEMENTS = Config/Local.entitlements
+//   REALREMOTE_CLOUDFLARE_CLIENT_ID = ...
+//   REALREMOTE_CLOUDFLARE_REDIRECT_URL = ...
+
+DEVELOPMENT_TEAM =
+REALREMOTE_BUNDLE_ID_PREFIX = com.example
+PRODUCT_BUNDLE_IDENTIFIER = $(REALREMOTE_BUNDLE_ID_PREFIX).realremote.app
+CODE_SIGN_ENTITLEMENTS = Config/RealRemote.entitlements
+REALREMOTE_CLOUDFLARE_CLIENT_ID =
+REALREMOTE_CLOUDFLARE_REDIRECT_URL = realremote://cloudflare/callback
+INFOPLIST_FILE = Config/RealRemote-Info.plist
+
+#include? "Local.xcconfig"

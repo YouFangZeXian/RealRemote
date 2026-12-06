@@ -1,0 +1,11 @@
+// Copy this file to Config/Local.xcconfig (gitignored) and fill in your Apple Team ID.
+// Free Apple ID accounts work for 7-day local USB/Wi-Fi sideloading without iCloud entitlements.
+
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+REALREMOTE_BUNDLE_ID_PREFIX = com.yourname
+
+// Optional: only required if using a paid Apple Developer account with iCloud CloudKit & Push entitlements:
+// CODE_SIGN_ENTITLEMENTS = Config/Local.entitlements
+
+// Optional: Cloudflare Workers / TURN OAuth client ID
+// REALREMOTE_CLOUDFLARE_CLIENT_ID =

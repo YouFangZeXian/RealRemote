@@ -1,0 +1,16 @@
+RealRemote
+Copyright 2026 RealRemote Contributors (YouFangZeXian)
+
+This product includes software derived from PinnaceHost
+(https://github.com/hiouttime/PinnaceHost),
+licensed under the Apache License, Version 2.0.
+
+Major modifications and additions in RealRemote include:
+- Native SwiftUI iOS & iPadOS remote desktop client (`RealRemote/`), including
+  side-pull/bottom-pull launcher drawer, drag-to-pin quick dock, 1:1 virtual display
+  viewport scaling, live keyboard composing preview, Bluetooth hardware keyboard key
+  forwarding, native voice-to-text dictation, Touch Bar & menu bar sheets, and
+  multi-device handoff/assist coordination (`DeviceClaimSync`).
+- Modified macOS Host (`Vendor/PinnaceHost/`) supporting independent per-client
+  `VirtualDisplay` stages (`ClientStage`), multi-device concurrent app isolation,
+  dynamic peer app claim syncing, and unblacked physical Mac main display by default.

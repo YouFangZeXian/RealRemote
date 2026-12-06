@@ -1,0 +1,43 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let swiftSettings: [SwiftSetting] = [
+  .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+  .enableUpcomingFeature("InferIsolatedConformances"),
+  .enableUpcomingFeature("MemberImportVisibility"),
+]
+
+// Mac-only host capabilities. Part of the open-source host, so it depends only on packages inside Host/.
+let package = Package(
+  name: "PinnaceHostKit",
+  defaultLocalization: "en",
+  platforms: [.macOS(.v26)],
+  products: [
+    .library(name: "PinnaceHostKit", targets: ["PinnaceHostKit"]),
+  ],
+  dependencies: [
+    .package(path: "../PinnaceProtocol"),
+  ],
+  targets: [
+    // CoreGraphics' private virtual display interfaces.
+    .target(name: "CGVirtualDisplay"),
+    // Virtual display, screen capture and encoding, input, Touch Bar and window control.
+    .target(
+      name: "PinnaceHostKit",
+      dependencies: [
+        "CGVirtualDisplay",
+        .product(name: "PinnaceProtocol", package: "PinnaceProtocol"),
+      ],
+      resources: [.process("Resources")],
+      swiftSettings: swiftSettings
+    ),
+    .testTarget(
+      name: "PinnaceHostKitTests",
+      dependencies: [
+        "PinnaceHostKit",
+        .product(name: "PinnaceProtocol", package: "PinnaceProtocol"),
+      ],
+      swiftSettings: swiftSettings
+    ),
+  ]
+)

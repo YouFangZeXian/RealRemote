@@ -1,0 +1,47 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "NSAudioCaptureUsageDescription": {
+      "comment": "Why the app asks to record the Mac's sound, shown by macOS when asking for the permission.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RealRemote records the Mac’s sound to play it on your phone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RealRemote 需要录制 Mac 的声音，以便把它传到手机上。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RealRemote 需要錄製 Mac 的聲音，以便把它傳到手機上。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RealRemote は Mac のサウンドを録音して、スマートフォンで再生します。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RealRemote записывает звук Mac, чтобы воспроизводить его на телефоне."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RealRemote, Mac’in sesini telefonunuzda çalmak için kaydeder."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

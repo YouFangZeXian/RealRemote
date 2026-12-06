@@ -1,0 +1,27 @@
+# macOS / Xcode
+.DS_Store
+DerivedData/
+.build/
+*.xcuserstate
+xcuserdata/
+*.xcscmblueprint
+
+# Local signing & private credentials
+Config/Local.xcconfig
+Config/Local.entitlements
+Vendor/PinnaceHost/Config/Local.xcconfig
+Vendor/PinnaceHost/Config/Local.entitlements
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+AuthKey_*.p8
+.env
+.env.*
+
+# SwiftPM & Rust build caches
+.swiftpm/
+Vendor/PinnaceHost/.swiftpm/
+Vendor/PinnaceHost/Packages/*/.build/
+Vendor/PinnaceHost/Packages/*/.swiftpm/
+Vendor/PinnaceHost/Core/target/

@@ -1,0 +1,5 @@
+// Copy this file to Vendor/PinnaceHost/Config/Local.xcconfig (gitignored) and fill in your Apple Team ID.
+// Free Apple ID accounts can build and run the macOS RealRemote Host locally without expiration.
+
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+PINNACE_BUNDLE_ID_PREFIX = com.yourname
