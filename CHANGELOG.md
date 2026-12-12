@@ -4,6 +4,16 @@
 
 ---
 
+## 2026-12-12（v2）
+
+### 修复问题
+1. **修复 iPad / iPhone 移动端语音听写报错及无法识别问题**
+   - 修复 `AudioPlayer` 与 `VoiceDictationService` 同时占用 `AVAudioEngine` / 切换 `AVAudioSession` 类别时的冲突：听写开始前先暂停远端音频播放器引擎，使用兼容组合（`.playAndRecord` + `.default` + `[.defaultToSpeaker, .allowBluetoothHFP]`，必要时回退 `.record`），每次新建干净的 `AVAudioEngine` 并严格校验非零硬件输入采样率与声道后再安装音频 Tap；听写结束后自动恢复播放会话。
+   - 修复听写刚上屏触发 Mac `textInputMoved` 时，[SessionView.swift](file:///Users/alvin/Developer/Codex-program/RealRemote/RealRemote/Views/SessionView.swift) 误判焦点改变而频繁销毁重启识别器的问题（改为仅在文本框区域改变且非本机刚提交后才分段重启）。
+   - 修复 `kAFAssistantErrorDomain 1110`（短暂停顿无语音）误报异常的问题，并为支持离线识别的语言增加端侧 `requiresOnDeviceRecognition` 自动降级兜底。
+
+---
+
 ## 2026-12-12
 
 ### 新增功能

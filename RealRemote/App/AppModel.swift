@@ -442,7 +442,12 @@ final class AppModel {
     activeSession?.setAudioEnabled(receiveAudio)
   }
 
+  func prepareAudioSessionForDictation() {
+    audioPlayer.pauseForDictation()
+  }
+
   func restoreAudioSessionAfterDictation() {
+    audioPlayer.resumeAfterDictation()
     if settings.shouldReceiveMacAudio || (activeSession != nil && activeDisplayMode == .desktop) {
       audioPlayer.prepareAudioSession()
     } else {

@@ -421,6 +421,9 @@ private struct RemoteDesktopSessionView: View {
         updateDisplayViewport(for: proxy.size)
         if session.appIcons.isEmpty { session.fetchLauncher() }
         voice.setLocale(model.settings.voiceInputLocale.locale)
+        voice.onWillStart = { [weak model] in
+          model?.prepareAudioSessionForDictation()
+        }
         voice.onDidStop = { [weak model] in
           model?.restoreAudioSessionAfterDictation()
         }
@@ -494,12 +497,12 @@ private struct RemoteDesktopSessionView: View {
           voice.stop(commitPending: true)
         }
       }
-      .onChange(of: session.textInputState) { _, state in
-        if voice.isListening {
+      .onChange(of: session.textInputState) { oldState, newState in
+        if voice.isListening && oldState?.frame != newState?.frame {
           voice.handleInputPositionChanged()
         }
         if model.settings.autoKeyboard {
-          keyboardActive = (state != nil)
+          keyboardActive = (newState != nil)
         }
       }
       .onChange(of: session.menuBar?.appName) { _, appName in

@@ -5,6 +5,7 @@ import Speech
 
 /// On-demand speech-to-text service for remote Mac input.
 /// Supports both tap-to-toggle continuous dictation and press-and-hold (with slide-up-to-cancel).
+@MainActor
 @Observable
 final class VoiceDictationService {
   enum Mode: Equatable {
@@ -20,7 +21,7 @@ final class VoiceDictationService {
 
   var isListening: Bool { mode != .idle }
 
-  @ObservationIgnored private let audioEngine = AVAudioEngine()
+  @ObservationIgnored private var audioEngine: AVAudioEngine?
   @ObservationIgnored private var recognizer: SFSpeechRecognizer?
   @ObservationIgnored private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
   @ObservationIgnored private var recognitionTask: SFSpeechRecognitionTask?
@@ -28,17 +29,33 @@ final class VoiceDictationService {
   @ObservationIgnored private var committedLength = 0
   @ObservationIgnored private var onCommitText: ((String) -> Void)?
   @ObservationIgnored private var currentLocale: Locale = Locale(identifier: "zh-CN")
+  @ObservationIgnored private var lastSelfCommitAt: ContinuousClock.Instant?
+  @ObservationIgnored private var preferOnDevice = false
+  @ObservationIgnored private var activeGeneration: UInt64 = 0
 
+  var onWillStart: (() -> Void)?
   var onDidStop: (() -> Void)?
 
   init() {
-    recognizer = SFSpeechRecognizer(locale: currentLocale) ?? SFSpeechRecognizer()
+    recognizer = Self.makeRecognizer(for: currentLocale)
   }
 
   func setLocale(_ locale: Locale) {
     guard locale.identifier != currentLocale.identifier else { return }
     currentLocale = locale
-    recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer()
+    preferOnDevice = false
+    recognizer = Self.makeRecognizer(for: locale)
+  }
+
+  private static func makeRecognizer(for locale: Locale) -> SFSpeechRecognizer? {
+    if let direct = SFSpeechRecognizer(locale: locale) {
+      return direct
+    }
+    let normalized = locale.identifier.replacingOccurrences(of: "_", with: "-")
+    if let fallback = SFSpeechRecognizer(locale: Locale(identifier: normalized)) {
+      return fallback
+    }
+    return SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) ?? SFSpeechRecognizer()
   }
 
   func toggle(onCommit: @escaping (String) -> Void) {
@@ -68,13 +85,17 @@ final class VoiceDictationService {
   /// stays at the previous position and new speech starts cleanly at the new position.
   func handleInputPositionChanged() {
     guard isListening else { return }
+    if let lastSelfCommitAt, lastSelfCommitAt.duration(to: .now) < .milliseconds(900) {
+      return
+    }
     flushPendingSegment()
     restartRecognitionBufferIfNeeded()
   }
 
-  func stop(commitPending: Bool) {
+  func stop(commitPending: Bool, clearError: Bool = true) {
     silenceCommitTask?.cancel()
     silenceCommitTask = nil
+    activeGeneration &+= 1
 
     if commitPending {
       flushPendingSegment()
@@ -83,6 +104,9 @@ final class VoiceDictationService {
     tearDownAudioAndTask()
     liveTranscript = ""
     committedLength = 0
+    if clearError {
+      errorMessage = nil
+    }
     mode = .idle
     onDidStop?()
   }
@@ -92,29 +116,37 @@ final class VoiceDictationService {
     self.errorMessage = nil
     self.liveTranscript = ""
     self.committedLength = 0
+    self.preferOnDevice = false
     self.mode = mode
+    activeGeneration &+= 1
+    let startGen = activeGeneration
 
     Task {
       let authorized = await requestPermissions()
-      guard authorized else {
-        self.errorMessage = "请在系统设置中允许「麦克风」与「语音识别」权限"
-        self.mode = .idle
+      guard self.activeGeneration == startGen, self.mode == mode else { return }
+      guard authorized.speech else {
+        self.errorMessage = "请在系统设置中允许「语音识别」权限（并确保键盘已开启听写）"
+        self.stop(commitPending: false, clearError: false)
         return
       }
-      guard self.mode == mode else { return }
+      guard authorized.mic else {
+        self.errorMessage = "请在系统设置中允许「麦克风」权限"
+        self.stop(commitPending: false, clearError: false)
+        return
+      }
       do {
         try startAudioEngineRecognition()
       } catch {
         self.errorMessage = "语音识别启动失败：\(error.localizedDescription)"
-        self.stop(commitPending: false)
+        self.stop(commitPending: false, clearError: false)
       }
     }
   }
 
-  private func requestPermissions() async -> Bool {
+  private func requestPermissions() async -> (speech: Bool, mic: Bool) {
     let speechOK = await Self.requestSpeechAuthorization()
-    guard speechOK else { return false }
-    return await Self.requestMicAuthorization()
+    let micOK = await Self.requestMicAuthorization()
+    return (speechOK, micOK)
   }
 
   nonisolated private static func requestSpeechAuthorization() async -> Bool {
@@ -135,31 +167,56 @@ final class VoiceDictationService {
 
   private func startAudioEngineRecognition() throws {
     tearDownAudioAndTask()
+    onWillStart?()
 
-    guard let recognizer, recognizer.isAvailable else {
-      throw NSError(domain: "RealRemote.Voice", code: -1, userInfo: [NSLocalizedDescriptionKey: "当前语音识别服务不可用"])
+    if recognizer == nil {
+      recognizer = Self.makeRecognizer(for: currentLocale)
+    }
+    guard let recognizer else {
+      throw NSError(domain: "RealRemote.Voice", code: -1, userInfo: [NSLocalizedDescriptionKey: "当前设备不支持该语言的语音识别"])
+    }
+    if !recognizer.isAvailable && !recognizer.supportsOnDeviceRecognition {
+      throw NSError(domain: "RealRemote.Voice", code: -1, userInfo: [NSLocalizedDescriptionKey: "语音识别服务暂不可用，请检查网络或开启系统听写"])
     }
 
     let audioSession = AVAudioSession.sharedInstance()
-    try audioSession.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers])
-    try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+    do {
+      try audioSession.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+    } catch {
+      try audioSession.setCategory(.record, mode: .default)
+    }
+    try audioSession.setActive(true)
+
+    guard audioSession.isInputAvailable else {
+      throw NSError(domain: "RealRemote.Voice", code: -2, userInfo: [NSLocalizedDescriptionKey: "未检测到可用麦克风输入设备"])
+    }
+
+    let engine = AVAudioEngine()
+    audioEngine = engine
+
+    let inputNode = engine.inputNode
+    let outputFormat = inputNode.outputFormat(forBus: 0)
+    guard outputFormat.sampleRate > 0, outputFormat.channelCount > 0 else {
+      throw NSError(domain: "RealRemote.Voice", code: -3, userInfo: [NSLocalizedDescriptionKey: "麦克风音频格式初始化失败，请重试"])
+    }
 
     let request = SFSpeechAudioBufferRecognitionRequest()
     request.shouldReportPartialResults = true
     request.addsPunctuation = true
+    if (preferOnDevice || !recognizer.isAvailable), recognizer.supportsOnDeviceRecognition {
+      request.requiresOnDeviceRecognition = true
+    }
     recognitionRequest = request
 
-    let inputNode = audioEngine.inputNode
-    let outputFormat = inputNode.outputFormat(forBus: 0)
-    let tapFormat: AVAudioFormat? = (outputFormat.sampleRate > 0 && outputFormat.channelCount > 0) ? outputFormat : nil
     inputNode.removeTap(onBus: 0)
-    Self.installInputTap(on: inputNode, format: tapFormat, request: request)
+    Self.installInputTap(on: inputNode, format: outputFormat, request: request)
 
-    audioEngine.prepare()
-    try audioEngine.start()
+    engine.prepare()
+    try engine.start()
 
+    let generation = activeGeneration
     recognitionTask = Self.startRecognitionTask(with: recognizer, request: request) { [weak self] transcript, isFinal, error in
-      guard let self, self.isListening else { return }
+      guard let self, self.isListening, self.activeGeneration == generation else { return }
       if let transcript {
         let full = transcript
         if full.count >= self.committedLength {
@@ -179,19 +236,29 @@ final class VoiceDictationService {
           self.scheduleSilenceAutoCommit()
         }
       }
-      if let error, self.isListening {
-        // Ignore benign cancellation when restarting buffer on cursor change
+      if let error, self.isListening, self.activeGeneration == generation {
         let ns = error as NSError
-        if ns.domain != "kAFAssistantErrorDomain" || ns.code != 216 {
-          self.errorMessage = error.localizedDescription
+        // 216: cancelled during buffer restart; 1110: no speech detected during pause
+        if ns.domain == "kAFAssistantErrorDomain" && (ns.code == 216 || ns.code == 1110) {
+          if ns.code == 1110 && self.mode == .toggleListening {
+            self.restartRecognitionBufferIfNeeded()
+          }
+          return
         }
+        if !self.preferOnDevice && recognizer.supportsOnDeviceRecognition {
+          self.preferOnDevice = true
+          self.restartRecognitionBufferIfNeeded()
+          return
+        }
+        self.errorMessage = error.localizedDescription
+        self.stop(commitPending: true, clearError: false)
       }
     }
   }
 
   nonisolated private static func installInputTap(
     on inputNode: AVAudioInputNode,
-    format: AVAudioFormat?,
+    format: AVAudioFormat,
     request: SFSpeechAudioBufferRecognitionRequest
   ) {
     inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request] buffer, _ in
@@ -227,6 +294,7 @@ final class VoiceDictationService {
     guard !text.isEmpty else { return }
     committedLength += liveTranscript.count
     liveTranscript = ""
+    lastSelfCommitAt = .now
     onCommitText?(text)
   }
 
@@ -234,15 +302,23 @@ final class VoiceDictationService {
     guard isListening else { return }
     committedLength = 0
     liveTranscript = ""
-    try? startAudioEngineRecognition()
+    do {
+      try startAudioEngineRecognition()
+    } catch {
+      errorMessage = "语音识别重启失败：\(error.localizedDescription)"
+      stop(commitPending: false, clearError: false)
+    }
   }
 
   private func tearDownAudioAndTask() {
-    if audioEngine.isRunning {
-      audioEngine.stop()
+    if let engine = audioEngine {
+      if engine.isRunning {
+        engine.stop()
+      }
+      engine.inputNode.removeTap(onBus: 0)
+      engine.reset()
+      audioEngine = nil
     }
-    audioEngine.inputNode.removeTap(onBus: 0)
-    audioEngine.reset()
     recognitionRequest?.endAudio()
     recognitionRequest = nil
     recognitionTask?.cancel()

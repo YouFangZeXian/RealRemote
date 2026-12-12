@@ -11,6 +11,7 @@ final class AudioPlayer {
   private var pcmFormat: AVAudioFormat?
   private var converter: AVAudioConverter?
   private var isStarted = false
+  private var isPausedForDictation = false
 
   var isMuted: Bool = false {
     didSet {
@@ -58,7 +59,7 @@ final class AudioPlayer {
   }
 
   func startIfNeeded() {
-    guard !isStarted, let pcmFormat else { return }
+    guard !isStarted, !isPausedForDictation, let pcmFormat else { return }
     do {
       prepareAudioSession()
       engine.attach(playerNode)
@@ -70,6 +71,15 @@ final class AudioPlayer {
     } catch {
       // Audio playback is best-effort on simulator / restricted audio routes
     }
+  }
+
+  func pauseForDictation() {
+    isPausedForDictation = true
+    stop()
+  }
+
+  func resumeAfterDictation() {
+    isPausedForDictation = false
   }
 
   func stop() {
@@ -86,7 +96,7 @@ final class AudioPlayer {
       converter?.reset()
       return
     }
-    guard !isMuted else { return }
+    guard !isMuted, !isPausedForDictation else { return }
     startIfNeeded()
     guard isStarted, let compressedFormat, let pcmFormat, let converter else { return }
 
