@@ -8,46 +8,181 @@ struct SessionContainerView: View {
   @Bindable var model: AppModel
   @Bindable var session: HostSession
 
+  private var requiresInteractiveAuth: Bool {
+    switch session.state {
+    case .pairingRequired, .awaitingCodeEntry, .verifyingCode,
+         .passwordRequired, .authenticating, .awaitingHandoffChoice:
+      return true
+    default:
+      return false
+    }
+  }
+
+  private var shouldKeepSessionViewMounted: Bool {
+    if requiresInteractiveAuth { return false }
+    if case .running = session.state { return true }
+    if session.hasEnteredRunning { return true }
+    if model.reconnectState != .idle { return true }
+    return false
+  }
+
   var body: some View {
     Group {
-      switch session.state {
-      case .running:
-        if model.activeDisplayMode == .codexCompanion {
-          CodexCompanionView(
-            model: model,
-            session: session,
-            onSwitchToDesktop: { model.activeDisplayMode = .desktop },
-            onDisconnect: { model.disconnectSession() }
-          )
-        } else {
-          RemoteDesktopSessionView(model: model, session: session)
-        }
+      if shouldKeepSessionViewMounted {
+        ZStack {
+          if model.activeDisplayMode == .codexCompanion {
+            CodexCompanionView(
+              model: model,
+              session: session,
+              onSwitchToDesktop: {
+                model.activeDisplayMode = .desktop
+                if case .admitted = session.state {
+                  let size = UIScreen.main.bounds.size
+                  session.startDesktopSession(
+                    viewport: DisplaySize(width: Int(size.width), height: Int(size.height)),
+                    role: .control
+                  )
+                }
+              },
+              onDisconnect: { model.disconnectSession() }
+            )
+          } else {
+            RemoteDesktopSessionView(model: model, session: session)
+          }
 
-      case .admitted:
-        if model.activeDisplayMode == .codexCompanion {
-          CodexCompanionView(
-            model: model,
-            session: session,
-            onSwitchToDesktop: {
-              let size = UIScreen.main.bounds.size
-              model.activeDisplayMode = .desktop
-              session.startDesktopSession(
-                viewport: DisplaySize(width: Int(size.width), height: Int(size.height)),
-                role: .control
-              )
-            },
-            onDisconnect: { model.disconnectSession() }
-          )
-        } else {
-          PairingAuthOverlay(session: session, claimSync: model.claimSync) {
-            model.disconnectSession()
+          if let banner = reconnectOverlayState {
+            reconnectBannerView(banner)
+              .zIndex(50)
           }
         }
+      } else {
+        switch session.state {
+        case .admitted:
+          if model.activeDisplayMode == .codexCompanion {
+            CodexCompanionView(
+              model: model,
+              session: session,
+              onSwitchToDesktop: {
+                let size = UIScreen.main.bounds.size
+                model.activeDisplayMode = .desktop
+                session.startDesktopSession(
+                  viewport: DisplaySize(width: Int(size.width), height: Int(size.height)),
+                  role: .control
+                )
+              },
+              onDisconnect: { model.disconnectSession() }
+            )
+          } else {
+            PairingAuthOverlay(
+              session: session,
+              claimSync: model.claimSync,
+              onReconnect: { model.triggerReconnectNow() },
+              onDisconnect: { model.disconnectSession() }
+            )
+          }
 
-      default:
-        PairingAuthOverlay(session: session, claimSync: model.claimSync) {
-          model.disconnectSession()
+        default:
+          PairingAuthOverlay(
+            session: session,
+            claimSync: model.claimSync,
+            onReconnect: { model.triggerReconnectNow() },
+            onDisconnect: { model.disconnectSession() }
+          )
         }
+      }
+    }
+  }
+
+  private enum ReconnectBanner {
+    case busy(String)
+    case waiting(String)
+    case failed(String)
+  }
+
+  private var reconnectOverlayState: ReconnectBanner? {
+    switch model.reconnectState {
+    case .reconnecting(let attempt, let maxAttempts):
+      return .busy("连接已断开，正在自动重连 (\(attempt)/\(maxAttempts))…")
+    case .restoringSession:
+      return .busy("正在恢复远程桌面画面…")
+    case .waitingForForeground:
+      return .waiting("切回前台后将自动重连…")
+    case .failed(let reason):
+      return .failed(reason)
+    case .idle:
+      switch session.state {
+      case .closed:
+        return .failed("与「\(session.mac.displayName)」的连接已断开")
+      case .failed(let msg):
+        return .failed(msg)
+      default:
+        return nil
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func reconnectBannerView(_ banner: ReconnectBanner) -> some View {
+    switch banner {
+    case .busy(let title), .waiting(let title):
+      VStack {
+        HStack(spacing: 10) {
+          ProgressView()
+            .tint(.white)
+            .controlSize(.small)
+          Text(title)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.white)
+          Button("重连") {
+            model.triggerReconnectNow()
+          }
+          .font(.caption.weight(.semibold))
+          .padding(.horizontal, 10)
+          .padding(.vertical, 5)
+          .background(Color.white.opacity(0.2), in: Capsule())
+          .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+        .padding(.top, 16)
+        Spacer()
+      }
+      .allowsHitTesting(true)
+
+    case .failed(let reason):
+      ZStack {
+        Color.black.opacity(0.55).ignoresSafeArea()
+        VStack(spacing: 16) {
+          Image(systemName: "wifi.exclamationmark")
+            .font(.system(size: 38))
+            .foregroundStyle(.orange)
+          Text("连接已中断")
+            .font(.headline)
+            .foregroundStyle(.white)
+          Text(reason)
+            .font(.subheadline)
+            .foregroundStyle(.white.opacity(0.8))
+            .multilineTextAlignment(.center)
+            .lineLimit(3)
+          HStack(spacing: 12) {
+            Button("返回列表") {
+              model.disconnectSession()
+            }
+            .buttonStyle(.bordered)
+            .tint(.white)
+
+            Button("立即重连") {
+              model.triggerReconnectNow()
+            }
+            .buttonStyle(.borderedProminent)
+          }
+        }
+        .padding(24)
+        .frame(maxWidth: 320)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .preferredColorScheme(.dark)
       }
     }
   }
@@ -57,6 +192,7 @@ struct SessionContainerView: View {
 private struct RemoteDesktopSessionView: View {
   @Bindable var model: AppModel
   @Bindable var session: HostSession
+  @Environment(\.scenePhase) private var scenePhase
 
   @State private var cursorNormalized = CGPoint(x: 0.5, y: 0.5)
   @State private var keyboardActive = false
@@ -284,6 +420,10 @@ private struct RemoteDesktopSessionView: View {
         lastContainerSize = proxy.size
         updateDisplayViewport(for: proxy.size)
         if session.appIcons.isEmpty { session.fetchLauncher() }
+        voice.setLocale(model.settings.voiceInputLocale.locale)
+        voice.onDidStop = { [weak model] in
+          model?.restoreAudioSessionAfterDictation()
+        }
         if session.isAssistAppSelectionPending {
           session.hasCompletedInitialLauncher = true
           showingAssistLauncher = true
@@ -307,13 +447,51 @@ private struct RemoteDesktopSessionView: View {
         }
       }
       .onChange(of: proxy.size) { _, newSize in
+        guard scenePhase == .active, !model.isAppInBackground else { return }
         lastContainerSize = newSize
         updateDisplayViewport(for: newSize)
+      }
+      .onChange(of: scenePhase) { _, phase in
+        guard phase == .active else { return }
+        Task { @MainActor in
+          try? await Task.sleep(for: .milliseconds(80))
+          guard scenePhase == .active, !model.isAppInBackground else { return }
+          let targetSize = proxy.size.width >= 320 && proxy.size.height >= 320 ? proxy.size : lastContainerSize
+          guard targetSize.width >= 320, targetSize.height >= 320 else { return }
+          lastContainerSize = targetSize
+          updateDisplayViewport(for: targetSize, force: true)
+        }
+      }
+      .onChange(of: model.videoController.isPiPActive) { _, active in
+        guard !active, scenePhase == .active, !model.isAppInBackground else { return }
+        model.videoController.recoverAfterForeground()
+        let targetSize = proxy.size.width >= 320 && proxy.size.height >= 320 ? proxy.size : lastContainerSize
+        if targetSize.width >= 320, targetSize.height >= 320 {
+          lastContainerSize = targetSize
+          updateDisplayViewport(for: targetSize, force: true)
+        }
+      }
+      .onChange(of: session.state) { _, newState in
+        if case .running = newState, scenePhase == .active, !model.isAppInBackground {
+          let targetSize = proxy.size.width >= 320 && proxy.size.height >= 320 ? proxy.size : lastContainerSize
+          if targetSize.width >= 320, targetSize.height >= 320 {
+            lastContainerSize = targetSize
+            updateDisplayViewport(for: targetSize, force: true)
+          }
+        }
       }
       .onChange(of: session.isAssistAppSelectionPending) { _, pending in
         if pending {
           session.hasCompletedInitialLauncher = true
           showingAssistLauncher = true
+        }
+      }
+      .onChange(of: model.settings.voiceInputLocale) { _, locale in
+        voice.setLocale(locale.locale)
+      }
+      .onChange(of: model.settings.voiceInputMode) { _, mode in
+        if mode == .macLocalOnly && voice.isListening {
+          voice.stop(commitPending: true)
         }
       }
       .onChange(of: session.textInputState) { _, state in
@@ -432,13 +610,16 @@ private struct RemoteDesktopSessionView: View {
     return session.assistExcludedApp
   }
 
-  private func updateDisplayViewport(for size: CGSize) {
+  private func updateDisplayViewport(for size: CGSize, force: Bool = false) {
+    guard size.width >= 320, size.height >= 320 else { return }
     let isLandscapeRail = size.width > 740 || size.width > size.height
     let railWidth: CGFloat = isLandscapeRail ? Self.iPadRightRailTotalWidth : 0
     let bottomReserve: CGFloat = isLandscapeRail ? 0 : Self.portraitBottomDockHeight
     let w = max(320, Int((size.width - railWidth).rounded()))
     let h = max(320, Int((size.height - bottomReserve).rounded()))
-    session.resizeDisplay(DisplaySize(width: w, height: h))
+    let display = DisplaySize(width: w, height: h)
+    model.activeViewport = display
+    session.resizeDisplay(display, force: force)
   }
 
   private func keyboardPanOffset(in containerSize: CGSize, isLandscapeRail: Bool) -> CGFloat {
@@ -964,11 +1145,13 @@ private struct RemoteDesktopSessionView: View {
   // MARK: - Voice Dictation Button & Live Banner
 
   private func voiceControlButton(size: CGFloat = 44) -> some View {
-    let active = voice.isListening
-    let cancelling = voice.isCancellingHold
+    let micEnabledOnDevice = model.settings.voiceInputMode == .thisDeviceDictation
+    let active = micEnabledOnDevice && voice.isListening
+    let cancelling = micEnabledOnDevice && voice.isCancellingHold
     let holdGesture = LongPressGesture(minimumDuration: 0.35)
       .sequenced(before: DragGesture(minimumDistance: 0))
       .onChanged { value in
+        guard micEnabledOnDevice else { return }
         switch value {
         case .second(true, let drag):
           if !isHoldingVoice {
@@ -990,9 +1173,9 @@ private struct RemoteDesktopSessionView: View {
         }
       }
 
-    return Image(systemName: cancelling ? "xmark" : (active ? "waveform" : "mic.fill"))
+    return Image(systemName: !micEnabledOnDevice ? "mic.slash.fill" : (cancelling ? "xmark" : (active ? "waveform" : "mic.fill")))
       .font(.system(size: size * 0.39, weight: .semibold))
-      .foregroundStyle(.white)
+      .foregroundStyle(!micEnabledOnDevice ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white))
       .frame(width: size, height: size)
       .background(
         cancelling ? Color.red : (active ? Color.blue : Color.clear),
@@ -1003,6 +1186,10 @@ private struct RemoteDesktopSessionView: View {
       .animation(.snappy(duration: 0.18), value: active)
       .contentShape(Circle())
       .onTapGesture {
+        guard micEnabledOnDevice else {
+          showingControlPopover = true
+          return
+        }
         guard !isHoldingVoice else { return }
         voice.toggle { text in
           session.sendText(text)
@@ -1096,17 +1283,22 @@ private struct RemoteDesktopSessionView: View {
           active: model.videoController.isPiPActive
         ) {
           showingControlPopover = false
-          model.videoController.startPiP()
+          model.startPiP()
         }
 
         popoverTile(
-          icon: model.settings.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-          title: "静音",
-          active: model.settings.audioMuted
+          icon: model.settings.audioOutputMode == .macLocal
+            ? "desktopcomputer"
+            : (model.settings.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"),
+          title: model.settings.audioOutputMode == .macLocal ? "Mac 出声" : "静音",
+          active: model.settings.audioOutputMode == .thisDevice && model.settings.audioMuted
         ) {
-          model.settings.audioMuted.toggle()
-          model.audioPlayer.isMuted = model.settings.audioMuted
-          session.setAudioEnabled(!model.settings.audioMuted)
+          if model.settings.audioOutputMode == .macLocal {
+            model.setAudioOutputMode(.thisDevice)
+            model.setAudioMuted(false)
+          } else {
+            model.setAudioMuted(!model.settings.audioMuted)
+          }
         }
 
         popoverTile(
@@ -1149,6 +1341,83 @@ private struct RemoteDesktopSessionView: View {
       }
 
       Divider()
+
+      // 显示模式（副屏不黑屏 / 黑屏隐私远控）
+      HStack {
+        Text("显示模式")
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Picker("显示模式", selection: Binding(
+          get: { model.settings.remoteDisplayMode },
+          set: { model.setRemoteDisplayMode($0) }
+        )) {
+          ForEach(RemoteDisplayMode.allCases, id: \.self) { mode in
+            Text(mode.shortTitle).tag(mode)
+          }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 156)
+      }
+
+      // 声音输出
+      HStack {
+        Text("声音输出")
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Picker("声音输出", selection: Binding(
+          get: { model.settings.audioOutputMode },
+          set: { model.setAudioOutputMode($0) }
+        )) {
+          ForEach(AudioOutputMode.allCases, id: \.self) { mode in
+            Text(mode.shortTitle).tag(mode)
+          }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 156)
+      }
+
+      // 麦克风 / 语音输入
+      HStack {
+        Text("语音输入")
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Picker("语音输入", selection: Binding(
+          get: { model.settings.voiceInputMode },
+          set: { mode in
+            model.settings.voiceInputMode = mode
+            if mode == .macLocalOnly && voice.isListening {
+              voice.stop(commitPending: true)
+            }
+          }
+        )) {
+          ForEach(VoiceInputMode.allCases, id: \.self) { mode in
+            Text(mode.shortTitle).tag(mode)
+          }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 156)
+      }
+
+      if model.settings.voiceInputMode == .thisDeviceDictation {
+        HStack {
+          Text("听写语言")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+          Spacer()
+          Picker("听写语言", selection: Binding(
+            get: { model.settings.voiceInputLocale },
+            set: { model.settings.voiceInputLocale = $0 }
+          )) {
+            ForEach(VoiceInputLocale.allCases, id: \.self) { locale in
+              Text(locale.title).tag(locale)
+            }
+          }
+          .pickerStyle(.menu)
+        }
+      }
 
       // 输入方式
       HStack {

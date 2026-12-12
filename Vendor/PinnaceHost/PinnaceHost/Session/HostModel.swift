@@ -12,6 +12,11 @@ private let log = Logger.host("AppLauncher")
 /// `log show --last 1h --predicate 'category == "Session" OR category == "AppLauncher"'`.
 private let sessionLog = Logger.host("Session")
 
+enum StageDisplayMode: String {
+  case secondaryScreen = "secondary_screen"
+  case privacyBlackout = "privacy_blackout"
+}
+
 /// Per-client remote stage: owns an isolated `VirtualDisplay`, its own `StageWindows`, `FrontAppFeed`, and pointer state.
 @MainActor
 private final class ClientStage {
@@ -20,6 +25,7 @@ private final class ClientStage {
   let name: String
   var role: SessionRole
   var hasControl: Bool
+  var displayMode: StageDisplayMode
   var stage: VirtualDisplay
   let pointer = StagePointer()
   var windows: StageWindows!
@@ -28,12 +34,21 @@ private final class ClientStage {
   var pendingResize: DisplaySize?
   var isResizingStage = false
 
-  init(id: UUID, key: String, name: String, role: SessionRole, hasControl: Bool, stage: VirtualDisplay) {
+  init(
+    id: UUID,
+    key: String,
+    name: String,
+    role: SessionRole,
+    hasControl: Bool,
+    displayMode: StageDisplayMode,
+    stage: VirtualDisplay
+  ) {
     self.id = id
     self.key = key
     self.name = name
     self.role = role
     self.hasControl = hasControl
+    self.displayMode = displayMode
     self.stage = stage
   }
 }
@@ -65,6 +80,8 @@ final class HostModel {
   private var keys = KeyInjector()
   /// Independent active desktop stages keyed by session UUID.
   private var stages: [UUID: ClientStage] = [:]
+  /// Preferred display mode sent by a client in `admitted` phase before `beginSession`.
+  private var pendingDisplayModes: [UUID: StageDisplayMode] = [:]
   /// Sessions currently creating their virtual display, which leave the set if cancelled mid-creation.
   private var startingSessions: Set<UUID> = []
   /// Serializes `VirtualDisplay` creation so two simultaneous connections never race on `CGVirtualDisplay` serials.
@@ -150,7 +167,7 @@ final class HostModel {
           guard let app = NSWorkspace.shared.frontmostApplication, app != .current else { continue }
           for stage in targetStages(forAppPID: app.processIdentifier) {
             await stage.frontApp.sync(app: app)
-            for other in stages.values where other.id != stage.id && other.role == .observe && other.currentAppPID == nil {
+            for other in stages.values where other.id != stage.id && other.role == .observe && other.currentAppPID == nil && other.displayMode == .privacyBlackout {
               await other.frontApp.sync(app: app)
             }
           }
@@ -164,7 +181,9 @@ final class HostModel {
       switch event {
       case .window:
         for stage in targets {
-          Task { await stage.windows.focusChanged() }
+          if stage.displayMode == .privacyBlackout || stage.windows.owns(pid: frontPID) {
+            Task { await stage.windows.focusChanged() }
+          }
           stage.frontApp.scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
         }
       case .title:
@@ -193,16 +212,17 @@ final class HostModel {
     }
   }
 
-  /// Returns the stages that own `pid`, or falls back to `activeInputStageID` if no stage owns `pid` yet.
+  /// Returns the stages that own `pid`, or falls back to `activeInputStageID` ONLY for privacy-blackout stages.
+  /// Secondary-screen stages never react to unrelated apps activated on the Mac's physical display.
   private func targetStages(forAppPID pid: pid_t) -> [ClientStage] {
     if pid != 0 {
       let matching = stages.values.filter { $0.windows.owns(pid: pid) }
       if !matching.isEmpty { return matching }
     }
-    if let activeID = activeInputStageID, let stage = stages[activeID] {
+    if let activeID = activeInputStageID, let stage = stages[activeID], stage.displayMode == .privacyBlackout {
       return [stage]
     }
-    return stages.values.first.map { [$0] } ?? []
+    return stages.values.first(where: { $0.displayMode == .privacyBlackout }).map { [$0] } ?? []
   }
 
   /// Ensures `focusChanged()` on `stageID` never pulls a window or app already owned by another active client stage.
@@ -284,8 +304,18 @@ final class HostModel {
 
     let unnamed = String(localized: .Session.anotherDevice)
     let clientName = trust?.displayName(for: key, fallback: unnamed) ?? unnamed
+    let initialMode = pendingDisplayModes.removeValue(forKey: id)
+      ?? (privacyBlackoutEnabled ? .privacyBlackout : .secondaryScreen)
     // Both `.control` (taking over) and `.observe` (assist on its own independent screen) own control of their own stage!
-    let cs = ClientStage(id: id, key: key, name: clientName, role: role, hasControl: true, stage: virtualDisplay)
+    let cs = ClientStage(
+      id: id,
+      key: key,
+      name: clientName,
+      role: role,
+      hasControl: true,
+      displayMode: initialMode,
+      stage: virtualDisplay
+    )
     cs.windows = StageWindows(
       stage: { [weak cs] in cs?.stage },
       tellController: { [weak self, weak cs] response in
@@ -295,7 +325,9 @@ final class HostModel {
       onDisplayChanged: { [weak self, weak cs] in
         guard let self, let cs else { return }
         relayServer?.areaChanged(to: cs.stage.areaSize, for: cs.id)
-        cs.frontApp.followFocus()
+        if cs.displayMode == .privacyBlackout || cs.windows.activePlacement != nil {
+          cs.frontApp.followFocus()
+        }
       },
       onPlaced: { [weak self, weak cs] placed in
         guard let self, let cs else { return }
@@ -306,7 +338,7 @@ final class HostModel {
         cs.frontApp.followFocus()
         if let app = NSRunningApplication(processIdentifier: placed.processIdentifier) {
           Task { await cs.frontApp.sync(app: app) }
-          for other in stages.values where other.id != cs.id && other.role == .observe && other.currentAppPID == nil {
+          for other in stages.values where other.id != cs.id && other.role == .observe && other.currentAppPID == nil && other.displayMode == .privacyBlackout {
             Task { await other.frontApp.sync(app: app) }
           }
         }
@@ -315,6 +347,7 @@ final class HostModel {
         self?.canStage(id, followApp: pid, windowID: windowID) ?? false
       }
     )
+    cs.windows.isolatePinnedApp = (initialMode == .secondaryScreen)
     cs.windows.stageWillBeMade()
     cs.frontApp = FrontAppFeed(
       stageArea: { [weak cs] in cs?.stage.area },
@@ -394,6 +427,7 @@ final class HostModel {
   /// virtual display without disturbing other connected clients.
   func endSession(id: UUID) async {
     await surfaces.endSession(id)
+    pendingDisplayModes.removeValue(forKey: id)
     guard let cs = stages.removeValue(forKey: id) else {
       startingSessions.remove(id)
       return
@@ -449,7 +483,8 @@ final class HostModel {
 
   private static let spareTime = Duration.seconds(5)
 
-  /// Covers physical Mac displays ONLY when `privacyBlackoutEnabled` is true (defaults to false so physical screen stays bright).
+  /// Covers physical Mac displays ONLY when privacy blackout is active (no active stage opted into secondary-screen mode,
+  /// or privacy blackout explicitly requested). In secondary-screen mode, physical Mac screen, Dock, and IME remain free.
   private func applyPrivacyScreen() {
     guard !stages.isEmpty else {
       privacyScreen.uncover()
@@ -459,15 +494,40 @@ final class HostModel {
       dock = nil
       return
     }
-    if privacyBlackoutEnabled {
+    let hasSecondaryScreen = stages.values.contains { $0.displayMode == .secondaryScreen }
+    let hasPrivacyRequest = stages.values.contains { $0.displayMode == .privacyBlackout }
+    let shouldBlackout = !hasSecondaryScreen && (privacyBlackoutEnabled || hasPrivacyRequest)
+
+    if shouldBlackout {
       var keeping = Set(stages.values.map(\.stage.id))
       if let spareID = spareDisplay?.id { keeping.insert(spareID) }
       privacyScreen.cover(keeping: keeping)
+      if keyboardLayout == nil { keyboardLayout = KeyboardLayoutHold() }
+      if dock == nil { dock = DockHold() }
     } else {
       privacyScreen.uncover()
+      keyboardLayout?.release()
+      keyboardLayout = nil
+      dock?.release()
+      dock = nil
     }
-    if keyboardLayout == nil { keyboardLayout = KeyboardLayoutHold() }
-    if dock == nil { dock = DockHold() }
+  }
+
+  private func applyClientDisplayMode(_ mode: StageDisplayMode, for id: UUID) {
+    pendingDisplayModes[id] = mode
+    if let cs = stages[id] {
+      cs.displayMode = mode
+      cs.windows.isolatePinnedApp = (mode == .secondaryScreen)
+      if mode == .privacyBlackout {
+        activeInputStageID = id
+      }
+    }
+    let desiredBlackout = (mode == .privacyBlackout)
+    if privacyBlackoutEnabled != desiredBlackout {
+      privacyBlackoutEnabled = desiredBlackout
+    } else {
+      applyPrivacyScreen()
+    }
   }
 
   /// Answers the phone's requests once its session is ready.
@@ -480,6 +540,9 @@ final class HostModel {
     case .unlock:
       guard stages[id]?.hasControl == true else { return }
     case .performSurfaceAction:
+      if case .performSurfaceAction(let provider, _, _) = request, provider == "__realremote.displayMode" {
+        break
+      }
       if cs != nil { guard cs?.hasControl == true else { return } }
     case .takeControl:
       return takeControl(for: id)
@@ -559,6 +622,12 @@ final class HostModel {
     case .unwatchSurfaceThread(let provider, let threadID):
       await surfaces.unwatch(sessionID: id, provider: provider, id: threadID)
     case .performSurfaceAction(let provider, let threadID, let action):
+      if provider == "__realremote.displayMode" {
+        if case .send(let modeRaw) = action, let mode = StageDisplayMode(rawValue: modeRaw) {
+          applyClientDisplayMode(mode, for: id)
+        }
+        return
+      }
       guard !ScreenLock.isLocked else {
         return reply(.surfaceActionFailed(failure: .screenLocked))
       }

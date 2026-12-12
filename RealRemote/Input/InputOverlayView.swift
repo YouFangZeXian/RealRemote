@@ -209,6 +209,11 @@ final class TouchSurfaceUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func setupRecognizers() {
+    let rightClickTap = UITapGestureRecognizer(target: self, action: #selector(handleRightClick(_:)))
+    rightClickTap.buttonMaskRequired = .secondary
+    rightClickTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+    addGestureRecognizer(rightClickTap)
+
     let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
     doubleTap.numberOfTapsRequired = 2
     addGestureRecognizer(doubleTap)
@@ -216,6 +221,7 @@ final class TouchSurfaceUIView: UIView, UIGestureRecognizerDelegate {
     let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
     singleTap.numberOfTapsRequired = 1
     singleTap.require(toFail: doubleTap)
+    singleTap.require(toFail: rightClickTap)
     addGestureRecognizer(singleTap)
 
     let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap(_:)))
@@ -232,15 +238,27 @@ final class TouchSurfaceUIView: UIView, UIGestureRecognizerDelegate {
     let singlePan = UIPanGestureRecognizer(target: self, action: #selector(handleSinglePan(_:)))
     singlePan.minimumNumberOfTouches = 1
     singlePan.maximumNumberOfTouches = 1
+    singlePan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
     singlePan.delegate = self
     addGestureRecognizer(singlePan)
     singlePanRecognizer = singlePan
 
+    let pointerPan = UIPanGestureRecognizer(target: self, action: #selector(handlePointerDrag(_:)))
+    pointerPan.minimumNumberOfTouches = 1
+    pointerPan.maximumNumberOfTouches = 1
+    pointerPan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+    pointerPan.delegate = self
+    addGestureRecognizer(pointerPan)
+
     let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
     twoFingerPan.minimumNumberOfTouches = 2
     twoFingerPan.maximumNumberOfTouches = 2
+    twoFingerPan.allowedScrollTypesMask = .all
     twoFingerPan.delegate = self
     addGestureRecognizer(twoFingerPan)
+
+    let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+    addGestureRecognizer(hover)
 
     let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
     pinch.delegate = self
@@ -277,6 +295,35 @@ final class TouchSurfaceUIView: UIView, UIGestureRecognizerDelegate {
     onInputEvent?(.pointer(x: pt.x, y: pt.y, buttons: 0))
     onInputEvent?(.pointer(x: pt.x, y: pt.y, buttons: buttons))
     onInputEvent?(.pointer(x: pt.x, y: pt.y, buttons: 0))
+  }
+
+  @objc private func handleRightClick(_ gr: UITapGestureRecognizer) {
+    let pt = normalized(point: gr.location(in: self))
+    sendClick(at: pt, buttons: PointerButtons.right.rawValue)
+  }
+
+  @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
+    guard gr.state == .began || gr.state == .changed else { return }
+    let pt = normalized(point: gr.location(in: self))
+    cursor = pt
+    onCursorMoved?(pt)
+    onInputEvent?(.pointer(x: pt.x, y: pt.y, buttons: 0))
+  }
+
+  @objc private func handlePointerDrag(_ gr: UIPanGestureRecognizer) {
+    let pt = normalized(point: gr.location(in: self))
+    cursor = pt
+    onCursorMoved?(pt)
+    switch gr.state {
+    case .began:
+      onInputEvent?(.pointer(x: pt.x, y: pt.y, buttons: PointerButtons.left.rawValue))
+    case .changed:
+      onInputEvent?(.pointer(x: pt.x, y: pt.y, buttons: PointerButtons.left.rawValue))
+    case .ended, .cancelled, .failed:
+      onInputEvent?(.pointer(x: pt.x, y: pt.y, buttons: 0))
+    default:
+      break
+    }
   }
 
   @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {

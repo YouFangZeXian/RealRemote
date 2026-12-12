@@ -18,12 +18,15 @@ final class VideoStreamController: NSObject, AVPictureInPictureControllerDelegat
   private(set) var pipController: AVPictureInPictureController?
   private(set) var isPiPActive = false
   private(set) var videoSize: CGSize = .zero
+  private(set) var layoutRevision: Int = 0
   private(set) var decodedFrameCount: Int = 0
   private(set) var receivedPacketCount: Int = 0
   private(set) var keyframeCount: Int = 0
   private(set) var lastDecodeError: String?
 
   var onNeedKeyframe: (() -> Void)?
+  var onPiPStopped: ((_ wasBackgrounded: Bool) -> Void)?
+  var onRestoreFromPiP: (() -> Void)?
 
   @ObservationIgnored private var formatDescription: CMVideoFormatDescription?
   @ObservationIgnored private var currentCodec: VideoCodec = .hevc
@@ -80,9 +83,13 @@ final class VideoStreamController: NSObject, AVPictureInPictureControllerDelegat
     pipController.stopPictureInPicture()
   }
 
-  func setCodec(_ codec: VideoCodec) {
+  func setCodec(_ codec: VideoCodec, preserveDisplayedImage: Bool = false) {
     currentCodec = codec
-    reset()
+    if preserveDisplayedImage {
+      prepareForReconnect()
+    } else {
+      reset()
+    }
   }
 
   func reset() {
@@ -97,6 +104,31 @@ final class VideoStreamController: NSObject, AVPictureInPictureControllerDelegat
     videoSize = .zero
     displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: false)
     configureTimebase()
+  }
+
+  /// Prepares the video decoder for a seamless reconnect while keeping the last frame visible on screen.
+  func prepareForReconnect() {
+    formatDescription = nil
+    lastParameterSignature = nil
+    expectedSequence = nil
+    awaitingKeyframe = true
+    lastDecodeError = nil
+    displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: false)
+    configureTimebase()
+  }
+
+  /// Recovers the display layer after returning from background or PiP stop and requests a fresh keyframe.
+  func recoverAfterForeground() {
+    if displayLayer.sampleBufferRenderer.status == .failed || !isPiPActive {
+      lastParameterSignature = nil
+      expectedSequence = nil
+      awaitingKeyframe = true
+      lastDecodeError = nil
+      displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: false)
+      configureTimebase()
+    }
+    layoutRevision &+= 1
+    requestKeyframeThrottled()
   }
 
   private func requestKeyframeThrottled() {
@@ -291,7 +323,33 @@ final class VideoStreamController: NSObject, AVPictureInPictureControllerDelegat
   }
 
   nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-    Task { @MainActor in self.isPiPActive = false }
+    Task { @MainActor in
+      self.isPiPActive = false
+      self.layoutRevision &+= 1
+      let wasBackgrounded = UIApplication.shared.applicationState == .background
+      self.onPiPStopped?(wasBackgrounded)
+    }
+  }
+
+  nonisolated func pictureInPictureController(
+    _ pictureInPictureController: AVPictureInPictureController,
+    failedToStartPictureInPictureWithError error: Error
+  ) {
+    videoLog.error("PiP failed to start: \(error.localizedDescription, privacy: .public)")
+    Task { @MainActor in
+      self.isPiPActive = false
+    }
+  }
+
+  nonisolated func pictureInPictureController(
+    _ pictureInPictureController: AVPictureInPictureController,
+    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+  ) {
+    Task { @MainActor in
+      self.recoverAfterForeground()
+      self.onRestoreFromPiP?()
+    }
+    completionHandler(true)
   }
 
   // MARK: - AVPictureInPictureSampleBufferPlaybackDelegate
@@ -325,9 +383,10 @@ struct VideoLayerView: UIViewRepresentable {
   }
 
   func updateUIView(_ uiView: VideoHostUIView, context: Context) {
+    _ = controller.layoutRevision
     uiView.attach(controller.displayLayer)
     controller.displayLayer.videoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
-    uiView.setNeedsLayout()
+    uiView.syncLayerLayout()
   }
 }
 
@@ -344,7 +403,7 @@ final class VideoHostUIView: UIView {
   }
 
   func attach(_ layer: AVSampleBufferDisplayLayer) {
-    if attachedLayer !== layer {
+    if attachedLayer !== layer || layer.superlayer !== self.layer {
       attachedLayer?.removeFromSuperlayer()
       self.layer.addSublayer(layer)
       attachedLayer = layer
@@ -352,10 +411,21 @@ final class VideoHostUIView: UIView {
     setNeedsLayout()
   }
 
+  func syncLayerLayout() {
+    setNeedsLayout()
+    layoutIfNeeded()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    attachedLayer?.transform = CATransform3DIdentity
+    attachedLayer?.frame = bounds
+    CATransaction.commit()
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
+    attachedLayer?.transform = CATransform3DIdentity
     attachedLayer?.frame = bounds
     CATransaction.commit()
   }

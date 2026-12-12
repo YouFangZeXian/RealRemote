@@ -28,15 +28,7 @@ private struct ContentRootView: View {
     }
     .animation(.snappy(duration: 0.25), value: model.activeSession != nil)
     .onChange(of: scenePhase) { _, phase in
-      guard let session = model.activeSession else { return }
-      if phase == .background && model.settings.autoPiP && model.activeDisplayMode == .desktop {
-        model.videoController.startPiP()
-      } else if phase == .active {
-        Task { await model.refreshReachability() }
-        if case .running = session.state {
-          session.requestKeyframe()
-        }
-      }
+      model.handleScenePhaseChange(phase)
     }
     .alert("连接失败", isPresented: Binding(
       get: { model.connectionAlert != nil },

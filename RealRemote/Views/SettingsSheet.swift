@@ -30,6 +30,7 @@ struct SettingsSheet: View {
         VStack(alignment: .leading, spacing: 22) {
           interconnectSection
           operationSection
+          audioAndVoiceSection
           trafficSection
           pipSection
           identityInfoSection
@@ -509,6 +510,25 @@ struct SettingsSheet: View {
 
       VStack(spacing: 0) {
         HStack {
+          Text("默认显示模式")
+            .font(.body)
+          Spacer()
+          Picker("默认显示模式", selection: Binding(
+            get: { model.settings.remoteDisplayMode },
+            set: { model.setRemoteDisplayMode($0) }
+          )) {
+            ForEach(RemoteDisplayMode.allCases, id: \.self) { mode in
+              Text(mode.title).tag(mode)
+            }
+          }
+          .pickerStyle(.menu)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+
+        Divider().padding(.leading, 16)
+
+        HStack {
           Text("默认操作方式")
             .font(.body)
           Spacer()
@@ -570,7 +590,83 @@ struct SettingsSheet: View {
     }
   }
 
-  // MARK: - 3. 流量
+  // MARK: - 3. 音频与语音
+
+  private var audioAndVoiceSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("音频与语音")
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.secondary)
+        .padding(.leading, 8)
+
+      VStack(spacing: 0) {
+        HStack {
+          Text("声音输出")
+            .font(.body)
+          Spacer()
+          Picker("声音输出", selection: Binding(
+            get: { model.settings.audioOutputMode },
+            set: { model.setAudioOutputMode($0) }
+          )) {
+            ForEach(AudioOutputMode.allCases, id: \.self) { mode in
+              Text(mode.title).tag(mode)
+            }
+          }
+          .pickerStyle(.menu)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+
+        Divider().padding(.leading, 16)
+
+        HStack {
+          Text("麦克风输入")
+            .font(.body)
+          Spacer()
+          Picker("麦克风输入", selection: Binding(
+            get: { model.settings.voiceInputMode },
+            set: { model.settings.voiceInputMode = $0 }
+          )) {
+            ForEach(VoiceInputMode.allCases, id: \.self) { mode in
+              Text(mode.title).tag(mode)
+            }
+          }
+          .pickerStyle(.menu)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+
+        if model.settings.voiceInputMode == .thisDeviceDictation {
+          Divider().padding(.leading, 16)
+
+          HStack {
+            Text("语音听写语言")
+              .font(.body)
+            Spacer()
+            Picker("语音听写语言", selection: Binding(
+              get: { model.settings.voiceInputLocale },
+              set: { model.settings.voiceInputLocale = $0 }
+            )) {
+              ForEach(VoiceInputLocale.allCases, id: \.self) { locale in
+                Text(locale.title).tag(locale)
+              }
+            }
+            .pickerStyle(.menu)
+          }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 12)
+        }
+      }
+      .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+      Text("默认输出与语音输入均在远控端。把 iPad/手机当副屏时，可将声音输出切到「Mac 本机输出」，声音仍走 Mac 原音频频道；也可在远控界面「⋯」中随时切换并自动记忆。")
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+    }
+  }
+
+  // MARK: - 4. 流量
 
   private var trafficSection: some View {
     VStack(alignment: .leading, spacing: 8) {

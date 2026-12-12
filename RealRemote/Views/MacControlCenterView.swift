@@ -119,25 +119,32 @@ struct MacControlCenterView: View {
         .frame(width: 128)
       }
 
-      // Row 2: Sound & Audio Module (远控声音开关 + 打开 Mac 声音设置)
-      VStack(alignment: .leading, spacing: 8) {
+      // Row 2: Sound & Audio Module (输出路由切换 + 远控声音开关 + 语音输入切换)
+      VStack(alignment: .leading, spacing: 10) {
         HStack {
-          Label("Mac 声音", systemImage: model.settings.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(model.settings.audioMuted ? .secondary : .primary)
-          Spacer()
-          Button(model.settings.audioMuted ? "已静音" : "播放中") {
-            model.settings.audioMuted.toggle()
-            model.audioPlayer.isMuted = model.settings.audioMuted
-            session.setAudioEnabled(!model.settings.audioMuted)
-          }
-          .font(.caption2.weight(.semibold))
-          .padding(.horizontal, 8)
-          .padding(.vertical, 4)
-          .background(model.settings.audioMuted ? Color.white.opacity(0.12) : Color.blue, in: Capsule())
-          .buttonStyle(.plain)
+          Label(
+            "声音输出",
+            systemImage: model.settings.audioOutputMode == .macLocal
+              ? "macmini.fill"
+              : (model.settings.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+          )
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(model.settings.shouldReceiveMacAudio ? .primary : .secondary)
 
-          Button("声音设置") {
+          Spacer()
+
+          Picker("声音输出", selection: Binding(
+            get: { model.settings.audioOutputMode },
+            set: { model.setAudioOutputMode($0) }
+          )) {
+            ForEach(AudioOutputMode.allCases, id: \.self) { mode in
+              Text(mode.shortTitle).tag(mode)
+            }
+          }
+          .pickerStyle(.segmented)
+          .frame(width: 132)
+
+          Button("Mac 设置") {
             session.openApp(path: "/System/Applications/System Settings.app")
             onDismiss()
           }
@@ -146,51 +153,109 @@ struct MacControlCenterView: View {
           .buttonStyle(.plain)
         }
 
-        HStack(spacing: 10) {
-          Image(systemName: "speaker.fill")
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-          Slider(value: Binding(
-            get: { model.settings.audioMuted ? 0 : volumePreview },
-            set: { newValue in
-              volumePreview = newValue
-              let shouldMute = newValue < 0.02
-              if model.settings.audioMuted != shouldMute {
-                model.settings.audioMuted = shouldMute
-                model.audioPlayer.isMuted = shouldMute
-                session.setAudioEnabled(!shouldMute)
-              }
+        if model.settings.audioOutputMode == .thisDevice {
+          HStack(spacing: 10) {
+            Button {
+              model.setAudioMuted(!model.settings.audioMuted)
+            } label: {
+              Image(systemName: model.settings.audioMuted ? "speaker.slash.fill" : "speaker.fill")
+                .font(.caption2)
+                .foregroundStyle(model.settings.audioMuted ? .orange : .secondary)
             }
-          ), in: 0...1)
-          .tint(.white)
-          Image(systemName: "speaker.wave.3.fill")
+            .buttonStyle(.plain)
+
+            Slider(value: Binding(
+              get: { model.settings.audioMuted ? 0 : volumePreview },
+              set: { newValue in
+                volumePreview = newValue
+                let shouldMute = newValue < 0.02
+                if model.settings.audioMuted != shouldMute {
+                  model.setAudioMuted(shouldMute)
+                }
+              }
+            ), in: 0...1)
+            .tint(.white)
+
+            Image(systemName: "speaker.wave.3.fill")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+        } else {
+          Text("副屏模式：Mac 声音保留从其原有音频输出设备播放")
             .font(.caption2)
             .foregroundStyle(.secondary)
+        }
+
+        Divider().opacity(0.45)
+
+        HStack {
+          Label(
+            "语音输入",
+            systemImage: model.settings.voiceInputMode == .thisDeviceDictation ? "mic.fill" : "mic.slash.fill"
+          )
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(model.settings.voiceInputMode == .thisDeviceDictation ? .primary : .secondary)
+
+          Spacer()
+
+          Picker("语音输入", selection: Binding(
+            get: { model.settings.voiceInputMode },
+            set: { model.settings.voiceInputMode = $0 }
+          )) {
+            ForEach(VoiceInputMode.allCases, id: \.self) { mode in
+              Text(mode.shortTitle).tag(mode)
+            }
+          }
+          .pickerStyle(.segmented)
+          .frame(width: 152)
         }
       }
       .padding(12)
       .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-      // Row 3: Performance & Stream Quality
-      HStack {
-        Label("连接画质", systemImage: "sparkles.tv")
+      // Row 3: Display Mode + Performance & Stream Quality
+      VStack(spacing: 8) {
+        HStack {
+          Label(
+            "显示模式",
+            systemImage: model.settings.remoteDisplayMode.symbol
+          )
           .font(.caption.weight(.semibold))
-        Spacer()
-        Picker("连接画质", selection: Binding(
-          get: { model.settings.performancePreset },
-          set: {
-            model.settings.performancePreset = $0
-            session.applyPerformanceSettings(isConstrained: model.isConstrainedNetwork)
+          Spacer()
+          Picker("显示模式", selection: Binding(
+            get: { model.settings.remoteDisplayMode },
+            set: { model.setRemoteDisplayMode($0) }
+          )) {
+            ForEach(RemoteDisplayMode.allCases, id: \.self) { mode in
+              Text(mode.shortTitle).tag(mode)
+            }
           }
-        )) {
-          ForEach(PerformancePreset.allCases, id: \.self) { preset in
-            Text(preset.title).tag(preset)
-          }
+          .pickerStyle(.segmented)
+          .frame(width: 156)
         }
-        .pickerStyle(.menu)
+
+        Divider().opacity(0.45)
+
+        HStack {
+          Label("连接画质", systemImage: "sparkles.tv")
+            .font(.caption.weight(.semibold))
+          Spacer()
+          Picker("连接画质", selection: Binding(
+            get: { model.settings.performancePreset },
+            set: {
+              model.settings.performancePreset = $0
+              session.applyPerformanceSettings(isConstrained: model.isConstrainedNetwork)
+            }
+          )) {
+            ForEach(PerformancePreset.allCases, id: \.self) { preset in
+              Text(preset.title).tag(preset)
+            }
+          }
+          .pickerStyle(.menu)
+        }
       }
       .padding(.horizontal, 12)
-      .padding(.vertical, 8)
+      .padding(.vertical, 10)
       .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
       // Row 4: Mac Quick Actions (系统设置 / 菜单栏 / Spotlight / 切应用 / 关窗 / 小窗)
@@ -220,7 +285,7 @@ struct MacControlCenterView: View {
         }
         quickActionButton(icon: "pip.enter", title: "悬浮小窗") {
           onDismiss()
-          model.videoController.startPiP()
+          model.startPiP()
         }
         quickActionButton(icon: "slider.horizontal.3", title: "App 设置") {
           onDismiss()

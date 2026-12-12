@@ -71,6 +71,9 @@ final class StageWindows {
 
   /// Currently placed active window on this stage, if any.
   var activePlacement: WindowPlacement? { placement }
+  /// When true (secondary screen mode), only apps explicitly opened/selected on this stage stay here;
+  /// activating unrelated apps on the Mac's physical screen will never hijack this stage.
+  var isolatePinnedApp: Bool = false
 
   /// Whether `windowID` belongs to this stage's active or kept windows.
   func owns(windowID: CGWindowID) -> Bool {
@@ -426,6 +429,7 @@ final class StageWindows {
     else { return }
 
     if app.processIdentifier != placed.processIdentifier {
+      guard !isolatePinnedApp else { return }
       let focused = await launcher.focusedWindow(of: app.processIdentifier)
       let focusedID = focused?.id ?? 0
       guard canFollowApp(app.processIdentifier, focusedID) else { return }

@@ -5,6 +5,7 @@ import SwiftUI
 struct PairingAuthOverlay: View {
   @Bindable var session: HostSession
   var claimSync: DeviceClaimSync? = nil
+  var onReconnect: (() -> Void)? = nil
   let onDisconnect: () -> Void
 
   @State private var codeInput = ""
@@ -107,40 +108,10 @@ struct PairingAuthOverlay: View {
           handoffChoiceView(info: info, controllerName: controllerName)
 
         case .failed(let message):
-          VStack(spacing: 16) {
-            Image(systemName: "exclamationmark.triangle.fill")
-              .font(.system(size: 44))
-              .foregroundStyle(.orange)
-            Text("连接未能继续")
-              .font(.title3.bold())
-            Text(message)
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
-              .multilineTextAlignment(.center)
-              .padding(.horizontal)
-            if !session.recentTxLog.isEmpty {
-              VStack(alignment: .leading, spacing: 3) {
-                Text("最近发送帧记录")
-                  .font(.caption2.weight(.semibold))
-                  .foregroundStyle(.secondary)
-                ForEach(Array(session.recentTxLog.suffix(6).enumerated()), id: \.offset) { _, line in
-                  Text(line)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                }
-              }
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(10)
-              .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-              .padding(.horizontal, 20)
-            }
-            Button("返回设备列表") {
-              onDisconnect()
-            }
-            .buttonStyle(.borderedProminent)
-          }
-          .padding(.top, 40)
+          disconnectedStateView(title: "连接未能继续", message: message)
+
+        case .closed:
+          disconnectedStateView(title: "连接已断开", message: "与「\(session.mac.displayName)」的连接已关闭，可以重新连接。")
 
         default:
           EmptyView()
@@ -157,6 +128,52 @@ struct PairingAuthOverlay: View {
         }
       }
     }
+  }
+
+  private func disconnectedStateView(title: String, message: String) -> some View {
+    VStack(spacing: 16) {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .font(.system(size: 44))
+        .foregroundStyle(.orange)
+      Text(title)
+        .font(.title3.bold())
+      Text(message)
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal)
+      if !session.recentTxLog.isEmpty {
+        VStack(alignment: .leading, spacing: 3) {
+          Text("最近发送帧记录")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+          ForEach(Array(session.recentTxLog.suffix(6).enumerated()), id: \.offset) { _, line in
+            Text(line)
+              .font(.system(size: 10, design: .monospaced))
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 20)
+      }
+      HStack(spacing: 12) {
+        Button("返回设备列表") {
+          onDisconnect()
+        }
+        .buttonStyle(.bordered)
+
+        if let onReconnect {
+          Button("重新连接") {
+            onReconnect()
+          }
+          .buttonStyle(.borderedProminent)
+        }
+      }
+    }
+    .padding(.top, 40)
   }
 
   private func passwordView(user: MacUser, isAuthenticating: Bool) -> some View {

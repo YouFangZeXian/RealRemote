@@ -45,12 +45,22 @@ final class AudioPlayer {
     converter?.reset()
   }
 
-  func startIfNeeded() {
-    guard !isStarted, let pcmFormat else { return }
+  /// Activates the playback audio session so iOS permits Picture-in-Picture and smooth background handoff
+  /// even when the stream is temporarily silent or muted.
+  func prepareAudioSession() {
     do {
       let session = AVAudioSession.sharedInstance()
       try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
       try session.setActive(true)
+    } catch {
+      // Best-effort on simulator / restricted audio routes
+    }
+  }
+
+  func startIfNeeded() {
+    guard !isStarted, let pcmFormat else { return }
+    do {
+      prepareAudioSession()
       engine.attach(playerNode)
       engine.connect(playerNode, to: engine.mainMixerNode, format: pcmFormat)
       try engine.start()

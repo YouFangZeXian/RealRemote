@@ -88,6 +88,9 @@ final class HostSession {
   // Multi-device handoff & assist app selection
   var isAssistAppSelectionPending = false
   var hasCompletedInitialLauncher = false
+  private(set) var pendingLaunchApp: PinnedApp?
+  private(set) var hasBeenAdmitted = false
+  private(set) var hasEnteredRunning = false
   private(set) var assistExcludedApp: AssistExcludedApp?
   private(set) var assistPeerControllerName: String?
 
@@ -118,14 +121,22 @@ final class HostSession {
   private(set) var bottleText: String?
   private(set) var recentTxLog: [String] = []
 
+  var onAdmitted: (() -> Void)?
   var onSessionReady: ((DisplaySize, VideoCodec, AudioCodec) -> Void)?
   var onVideoPacket: ((VideoPacket) -> Void)?
   var onAudioPacket: ((Data) -> Void)?
   var onPreviewReceived: ((Data) -> Void)?
+  var onLauncherSynced: ((_ hostKey: String, _ contents: LauncherContents) -> Void)?
+  var onAppIconCached: ((_ hostKey: String, _ path: String, _ png: Data) -> Void)?
+  var onUnexpectedDisconnect: ((_ reason: String?, _ wasSessionEstablished: Bool) -> Void)?
 
   @ObservationIgnored private var desiredMode: DesiredLaunchMode
+  @ObservationIgnored private var desiredRemoteDisplayMode: RemoteDisplayMode
   @ObservationIgnored private var currentViewport: DisplaySize
+  @ObservationIgnored private var pendingViewportResize: DisplaySize?
   @ObservationIgnored private var isConstrainedNetwork: Bool
+  @ObservationIgnored private let isReconnect: Bool
+  @ObservationIgnored private var closedIntentionally = false
   @ObservationIgnored private var receiveTask: Task<Void, Never>?
   @ObservationIgnored private var telemetryTask: Task<Void, Never>?
   @ObservationIgnored private var sendTask: Task<Void, Never>?
@@ -201,7 +212,9 @@ final class HostSession {
     desiredMode: DesiredLaunchMode,
     settings: AppSettings,
     traffic: TrafficTracker,
-    savedMacs: SavedMacStore
+    savedMacs: SavedMacStore,
+    isReconnect: Bool = false,
+    initialLaunchApp: PinnedApp? = nil
   ) {
     self.mac = mac
     self.ownKey = ownKey
@@ -209,12 +222,38 @@ final class HostSession {
     self.currentViewport = viewport
     self.isConstrainedNetwork = isConstrainedNetwork
     self.desiredMode = desiredMode
+    self.desiredRemoteDisplayMode = settings.remoteDisplayMode
     self.settings = settings
     self.traffic = traffic
     self.savedMacs = savedMacs
+    self.isReconnect = isReconnect
+    self.pendingLaunchApp = initialLaunchApp
+    if initialLaunchApp != nil {
+      self.hasCompletedInitialLauncher = true
+    }
     self.carrier = connection.carrier()
     self.pathKind = connection.pathKind()
     self.rttMs = connection.rttMs()
+  }
+
+  func prepopulateCachedIcons(_ icons: [String: Data]) {
+    guard !icons.isEmpty else { return }
+    for (path, png) in icons where appIcons[path] == nil {
+      appIcons[path] = png
+    }
+  }
+
+  func adoptPreservedState(from previous: HostSession) {
+    hasCompletedInitialLauncher = previous.hasCompletedInitialLauncher
+    if pendingLaunchApp == nil {
+      pendingLaunchApp = previous.pendingLaunchApp
+    }
+    if !previous.appIcons.isEmpty {
+      appIcons = previous.appIcons
+    }
+    if launcherContents == nil {
+      launcherContents = previous.launcherContents
+    }
   }
 
   func start() {
@@ -241,6 +280,8 @@ final class HostSession {
   }
 
   func close() {
+    closedIntentionally = true
+    onUnexpectedDisconnect = nil
     resumeControlWaiters()
     outboundContinuation?.finish()
     outboundContinuation = nil
@@ -369,13 +410,17 @@ final class HostSession {
     return DisplaySize(width: viewport.width * 2, height: viewport.height * 2)
   }
 
-  func resizeDisplay(_ size: DisplaySize) {
+  func resizeDisplay(_ size: DisplaySize, force: Bool = false) {
     guard size.width >= 320, size.height >= 320 else { return }
+    guard case .running = state else {
+      pendingViewportResize = size
+      return
+    }
     let dw = abs(size.width - currentViewport.width)
     let dh = abs(size.height - currentViewport.height)
-    guard dw >= 2 || dh >= 2 else { return }
+    guard force || dw >= 2 || dh >= 2 else { return }
     currentViewport = size
-    guard case .running = state else { return }
+    pendingViewportResize = nil
     sendControl(.resizeDisplay(wireDisplaySize(for: size)))
   }
 
@@ -390,6 +435,24 @@ final class HostSession {
 
   func setAudioEnabled(_ on: Bool) {
     sendControl(.setAudio(on: on))
+  }
+
+  func setRemoteDisplayMode(_ mode: RemoteDisplayMode) {
+    desiredRemoteDisplayMode = mode
+    switch state {
+    case .admitted, .startingSession, .running, .awaitingHandoffChoice:
+      sendRemoteDisplayMode(mode)
+    default:
+      break
+    }
+  }
+
+  private func sendRemoteDisplayMode(_ mode: RemoteDisplayMode) {
+    sendControl(.performSurfaceAction(
+      provider: "__realremote.displayMode",
+      id: nil,
+      action: .send(text: mode.rawValue)
+    ))
   }
 
   func requestKeyframe() {
@@ -540,7 +603,7 @@ final class HostSession {
       fitsContent: preset.fitsContent(isConstrainedNetwork: isConstrainedNetwork, adaptiveSaver: saver),
       videoCodecs: [.hevc, .h264],
       audioCodecs: [.aacEld],
-      audio: !settings.audioMuted
+      audio: settings.shouldReceiveMacAudio
     )
     sendControl(.beginSession(options: opts, role: role))
   }
@@ -602,8 +665,15 @@ final class HostSession {
           sessionLog.info("RX closed")
           await MainActor.run { [weak self] in
             guard let self else { return }
-            if case .failed = self.state { return }
-            self.state = .closed
+            let established = self.hasEnteredRunning || self.hasBeenAdmitted || self.isReconnect
+            if case .failed = self.state {
+              // Keep existing protocol/session failure reason
+            } else {
+              self.state = .closed
+              if !self.closedIntentionally {
+                self.onUnexpectedDisconnect?(nil, established)
+              }
+            }
           }
           break
         } catch {
@@ -611,8 +681,15 @@ final class HostSession {
           let described = await MainActor.run { [weak self] in self?.describe(error) ?? error.localizedDescription }
           await MainActor.run { [weak self] in
             guard let self else { return }
-            if case .failed = self.state { return }
-            self.state = .failed(described)
+            let established = self.hasEnteredRunning || self.hasBeenAdmitted || self.isReconnect
+            if case .failed = self.state {
+              // Keep existing protocol/session failure reason
+            } else {
+              self.state = .failed(described)
+              if !self.closedIntentionally {
+                self.onUnexpectedDisconnect?(described, established)
+              }
+            }
           }
           break
         }
@@ -674,6 +751,8 @@ final class HostSession {
     switch blob {
     case .appIcon(let path, let png):
       appIcons[path] = png
+      let resolvedKey = connection.peerKey().isEmpty ? mac.key : connection.peerKey()
+      onAppIconCached?(resolvedKey, path, png)
     case .windowThumbnail(let id, let jpeg):
       windowThumbnails[id] = jpeg
     case .preview(let jpeg):
@@ -689,6 +768,7 @@ final class HostSession {
   private func handleControl(_ response: ControlResponse) {
     switch response {
     case .hello(let info):
+      hasBeenAdmitted = true
       hostInfo = info
       isScreenLocked = info.locked != nil
       lockedUser = info.locked
@@ -701,9 +781,16 @@ final class HostSession {
       savedMacs.upsert(updated)
 
       state = .admitted(info)
+      onAdmitted?()
       switch desiredMode {
       case .desktop(let role):
-        if role == .control, let controllerName = info.controller, !controllerName.isEmpty {
+        sendRemoteDisplayMode(desiredRemoteDisplayMode)
+        if role == .control,
+           let controllerName = info.controller,
+           !controllerName.isEmpty,
+           !isReconnect,
+           controllerName != Self.clientInfo().name
+        {
           assistPeerControllerName = controllerName
           state = .awaitingHandoffChoice(info, controllerName: controllerName)
         } else {
@@ -798,6 +885,7 @@ final class HostSession {
       state = .failed(msg)
 
     case .sessionReady(let display, let vCodec, let aCodec):
+      hasEnteredRunning = true
       connection.enterSession()
       displaySize = display
       videoCodec = vCodec
@@ -806,6 +894,9 @@ final class HostSession {
       onSessionReady?(display, vCodec, aCodec)
       if let info = hostInfo {
         state = .running(info)
+        if case .desktop = desiredMode {
+          sendRemoteDisplayMode(desiredRemoteDisplayMode)
+        }
         if info.features.contains(.surfaces) {
           sendControl(.fetchSurfaceThreads(provider: nil))
         }
@@ -818,6 +909,10 @@ final class HostSession {
         if launcherContents == nil || isAssistAppSelectionPending {
           sendControl(.fetchLauncher(cachedIcons: Array(appIcons.keys)))
         }
+        if let pending = pendingViewportResize {
+          resizeDisplay(pending, force: true)
+        }
+        launchPendingAppIfReady()
       }
 
     case .controller(let controller, let showsWindow):
@@ -849,6 +944,8 @@ final class HostSession {
 
     case .launcher(let contents):
       launcherContents = contents
+      let resolvedKey = connection.peerKey().isEmpty ? mac.key : connection.peerKey()
+      onLauncherSynced?(resolvedKey, contents)
       let validWindowIDs = Set(contents.windows.map(\.id))
       windowThumbnails = windowThumbnails.filter { validWindowIDs.contains($0.key) }
       refreshAssistExcludedAppFromHostState()
@@ -879,6 +976,7 @@ final class HostSession {
     case .screenUnlocked:
       isScreenLocked = false
       unlockError = nil
+      launchPendingAppIfReady()
 
     case .unlockFailed(let reason):
       PasswordVault.delete(forHostKey: connection.peerKey())
@@ -918,6 +1016,9 @@ final class HostSession {
       }
 
     case .surfaceActionFailed(let failure):
+      if case .unknownProvider(let provider) = failure, provider == "__realremote.displayMode" {
+        return
+      }
       surfaceError = Self.describeFailure(failure)
 
     case .menuFailed(let failure):
@@ -926,6 +1027,15 @@ final class HostSession {
     case .launchFailed, .closeFailed, .touchBarFailed, .captureWanted, .requestCameraKeyframe:
       break
     }
+  }
+
+  private func launchPendingAppIfReady() {
+    guard !isScreenLocked,
+          case .running = state,
+          let app = pendingLaunchApp
+    else { return }
+    pendingLaunchApp = nil
+    openApp(path: app.path)
   }
 
   private func commitPasskeyRound(_ round: Int) {

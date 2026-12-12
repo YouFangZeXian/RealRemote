@@ -167,12 +167,12 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     let wallpaper = shared.content.applications.filter {
       ["com.apple.WindowManager", "com.apple.wallpaper.agent"].contains($0.bundleIdentifier)
     }
-    // Made before the capture, so a tap that fails stops the start, and one that is freed with the start unmutes the Mac.
-    let tap = SystemAudioTap(queue: queue) { [weak self] buffer in
-      guard let self, self.sendsAudio else { return }
-      self.audio?.encode(buffer).forEach { self.send(.audio, $0) }
+    var tap: SystemAudioTap?
+    if sendsAudio {
+      let createdTap = makeSystemAudioTap()
+      try createdTap.start()
+      tap = createdTap
     }
-    try tap.start()
     let filter = SCContentFilter(display: shared.display, excludingApplications: wallpaper, exceptingWindows: [])
     let stream = SCStream(filter: filter, configuration: configuration(), delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
@@ -180,7 +180,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     queue.async { [self] in
       // The phone went while the capture started: nothing else would stop it, and the Mac would go on recording.
       guard !isStopped else {
-        tap.stop()
+        tap?.stop()
         return stream.stopCapture { _ in }
       }
       self.stream = stream
@@ -229,6 +229,10 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     needsKeyframe = true
     pending = pending ?? last?.frame
     wake()
+    if ladderScale < 1.0, ContinuousClock.now - lastCut > .seconds(2) {
+      let stepUp = min(maxBitrate, max(quality.bitrate * 2, Self.initialBitrate(for: maxBitrate)))
+      change(bitrate: stepUp, because: "keyframe requested while scaled down")
+    }
   }
 
   /// Follows `bitrate`, the new most the phone allows: down to it at once, or up from where the bitrate is, or
@@ -251,9 +255,33 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     change(bitrate: quality.bitrate, because: "fitting content turned \(fits ? "on" : "off")")
   }
 
-  /// Changes `SessionOptions.audio`: the sound is sent again from the next buffer on, or not at all.
+  private func makeSystemAudioTap() -> SystemAudioTap {
+    SystemAudioTap(queue: queue) { [weak self] buffer in
+      guard let self, self.sendsAudio else { return }
+      self.audio?.encode(buffer).forEach { self.send(.audio, $0) }
+    }
+  }
+
+  /// Changes `SessionOptions.audio`: starts or stops `SystemAudioTap` so disabling remote audio immediately
+  /// releases the Mac's own audio output channel instead of keeping the Mac muted.
   public func setAudio(_ on: Bool) {
+    guard on != sendsAudio || (on && systemAudio == nil) || (!on && systemAudio != nil) else { return }
     sendsAudio = on
+    if on {
+      if systemAudio == nil, !isStopped {
+        let tap = makeSystemAudioTap()
+        do {
+          try tap.start()
+          systemAudio = tap
+        } catch {
+          log.error("Failed to start system audio tap: \(error.localizedDescription, privacy: .public)")
+        }
+      }
+    } else {
+      systemAudio?.stop()
+      systemAudio = nil
+      send(.audio, Data())
+    }
   }
 
   /// Moves the bitrate with the phone's latest report, every quarter second.
@@ -272,6 +300,10 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // The frames the capture's restart held up arrive late without the network being at fault, and a few small frames
     // held up by a busy phone or Mac come late without any queue, which would hold more than they do.
     guard now - lastReshape > .seconds(1), report.bytes >= 16_000 else {
+      if ladderScale < 1.0, now - lastCut > .seconds(3), report.queueDelay < 30 {
+        let stepUp = min(maxBitrate, max(quality.bitrate * 2, 4_000_000))
+        return change(bitrate: stepUp, because: "restoring full scale on idle link")
+      }
       return change(bitrate: quality.bitrate, because: "a report without enough video to judge by")
     }
     let delay = report.queueDelay

@@ -2,6 +2,32 @@ import Foundation
 import Observation
 import PinnaceCore
 
+enum RemoteDisplayMode: String, CaseIterable, Codable, Sendable {
+  case secondaryScreen = "secondary_screen"
+  case privacyBlackout = "privacy_blackout"
+
+  var title: String {
+    switch self {
+    case .secondaryScreen: "副屏不黑屏"
+    case .privacyBlackout: "黑屏隐私远控"
+    }
+  }
+
+  var shortTitle: String {
+    switch self {
+    case .secondaryScreen: "副屏不黑"
+    case .privacyBlackout: "黑屏隐私"
+    }
+  }
+
+  var symbol: String {
+    switch self {
+    case .secondaryScreen: "rectangle.on.rectangle"
+    case .privacyBlackout: "moon.fill"
+    }
+  }
+}
+
 enum InputMode: String, CaseIterable, Codable, Sendable {
   case touchscreen
   case trackpad
@@ -32,6 +58,66 @@ enum DeviceListLayout: String, CaseIterable, Codable, Sendable {
     case .largeList: "rectangle.grid.1x2"
     case .smallList: "list.bullet"
     case .grid: "square.grid.2x2"
+    }
+  }
+}
+
+enum AudioOutputMode: String, CaseIterable, Codable, Sendable {
+  case thisDevice
+  case macLocal
+
+  var title: String {
+    switch self {
+    case .thisDevice: "本设备播放"
+    case .macLocal: "Mac 本机输出"
+    }
+  }
+
+  var shortTitle: String {
+    switch self {
+    case .thisDevice: "本设备"
+    case .macLocal: "Mac 本机"
+    }
+  }
+}
+
+enum VoiceInputMode: String, CaseIterable, Codable, Sendable {
+  case thisDeviceDictation
+  case macLocalOnly
+
+  var title: String {
+    switch self {
+    case .thisDeviceDictation: "本设备语音输入"
+    case .macLocalOnly: "使用 Mac 原麦"
+    }
+  }
+
+  var shortTitle: String {
+    switch self {
+    case .thisDeviceDictation: "本机听写"
+    case .macLocalOnly: "Mac 原麦"
+    }
+  }
+}
+
+enum VoiceInputLocale: String, CaseIterable, Codable, Sendable {
+  case zhCN = "zh-CN"
+  case enUS = "en-US"
+  case system = "system"
+
+  var title: String {
+    switch self {
+    case .zhCN: "中文"
+    case .enUS: "English"
+    case .system: "跟随系统"
+    }
+  }
+
+  var locale: Locale {
+    switch self {
+    case .zhCN: Locale(identifier: "zh-CN")
+    case .enUS: Locale(identifier: "en-US")
+    case .system: .current
     }
   }
 }
@@ -88,6 +174,10 @@ enum PerformancePreset: String, CaseIterable, Codable, Sendable {
 final class AppSettings {
   private let defaults = UserDefaults.standard
 
+  var remoteDisplayMode: RemoteDisplayMode {
+    didSet { defaults.set(remoteDisplayMode.rawValue, forKey: "rr.remoteDisplayMode") }
+  }
+
   var inputMode: InputMode {
     didSet { defaults.set(inputMode.rawValue, forKey: "rr.inputMode") }
   }
@@ -102,6 +192,23 @@ final class AppSettings {
 
   var audioMuted: Bool {
     didSet { defaults.set(audioMuted, forKey: "rr.audioMuted") }
+  }
+
+  var audioOutputMode: AudioOutputMode {
+    didSet { defaults.set(audioOutputMode.rawValue, forKey: "rr.audioOutputMode") }
+  }
+
+  var voiceInputMode: VoiceInputMode {
+    didSet { defaults.set(voiceInputMode.rawValue, forKey: "rr.voiceInputMode") }
+  }
+
+  var voiceInputLocale: VoiceInputLocale {
+    didSet { defaults.set(voiceInputLocale.rawValue, forKey: "rr.voiceInputLocale") }
+  }
+
+  /// Whether Mac system audio should be tapped and streamed to this mobile device.
+  var shouldReceiveMacAudio: Bool {
+    audioOutputMode == .thisDevice && !audioMuted
   }
 
   var performancePreset: PerformancePreset {
@@ -137,10 +244,14 @@ final class AppSettings {
   }
 
   init() {
+    remoteDisplayMode = RemoteDisplayMode(rawValue: defaults.string(forKey: "rr.remoteDisplayMode") ?? "") ?? .secondaryScreen
     inputMode = InputMode(rawValue: defaults.string(forKey: "rr.inputMode") ?? "") ?? .touchscreen
     autoKeyboard = defaults.object(forKey: "rr.autoKeyboard") as? Bool ?? true
     zoomToFit = defaults.object(forKey: "rr.zoomToFit") as? Bool ?? false
     audioMuted = defaults.object(forKey: "rr.audioMuted") as? Bool ?? false
+    audioOutputMode = AudioOutputMode(rawValue: defaults.string(forKey: "rr.audioOutputMode") ?? "") ?? .thisDevice
+    voiceInputMode = VoiceInputMode(rawValue: defaults.string(forKey: "rr.voiceInputMode") ?? "") ?? .thisDeviceDictation
+    voiceInputLocale = VoiceInputLocale(rawValue: defaults.string(forKey: "rr.voiceInputLocale") ?? "") ?? .zhCN
     performancePreset = PerformancePreset(rawValue: defaults.string(forKey: "rr.performancePreset") ?? "") ?? .auto
     adaptiveBandwidthSaver = defaults.object(forKey: "rr.adaptiveBandwidthSaver") as? Bool ?? true
     autoPiP = defaults.object(forKey: "rr.autoPiP") as? Bool ?? false

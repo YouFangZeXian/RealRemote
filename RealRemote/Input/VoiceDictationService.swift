@@ -27,9 +27,18 @@ final class VoiceDictationService {
   @ObservationIgnored private var silenceCommitTask: Task<Void, Never>?
   @ObservationIgnored private var committedLength = 0
   @ObservationIgnored private var onCommitText: ((String) -> Void)?
+  @ObservationIgnored private var currentLocale: Locale = Locale(identifier: "zh-CN")
+
+  var onDidStop: (() -> Void)?
 
   init() {
-    recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) ?? SFSpeechRecognizer()
+    recognizer = SFSpeechRecognizer(locale: currentLocale) ?? SFSpeechRecognizer()
+  }
+
+  func setLocale(_ locale: Locale) {
+    guard locale.identifier != currentLocale.identifier else { return }
+    currentLocale = locale
+    recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer()
   }
 
   func toggle(onCommit: @escaping (String) -> Void) {
@@ -75,6 +84,7 @@ final class VoiceDictationService {
     liveTranscript = ""
     committedLength = 0
     mode = .idle
+    onDidStop?()
   }
 
   private func start(mode: Mode, onCommit: @escaping (String) -> Void) {
